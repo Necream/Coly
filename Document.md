@@ -1,4 +1,4 @@
-# Coly v2.3.0
+# Coly v2.3.1
 
 This document was edited in **Chinese**.
 
@@ -6,7 +6,7 @@ This document was edited in **Chinese**.
 
 ## 更新的内容
 
-- 增加了killallsubprocess的功能，会在下面介绍。
+- 修复了`server`中`wait`指令的解析错误。
 
 ## 安装和使用
 
@@ -85,6 +85,9 @@ sudo chown nobody:nogroup /usr/local/share/Coly -R
 请注意，`ColyVariableSyncService`不会加密你的数据。所以如果有数据保护的需求请更改代码删掉所有的输出，不影响**Client**的功能。
 
 ## 更新日志
+
+- 2.3.0
+增加了killallsubprocess的功能，会在下面介绍。
 
 - 2.2.1
 修复了Linux下的安装脚本

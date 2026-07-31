@@ -636,18 +636,81 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
         return wait_for_process_exit(processid);
     }
     if(operation_id==72){
-        string varid=GXPass::number2ABC(GXPass::compile(command));
-        // 等待var改变
-        string processid;
-        {
-            lock_guard<mutex> lock(map_mutex);
-            if(session_map.find(client) == session_map.end()){
-                cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
-                return "[ERROR]Client not registered or logined, please register or login first.";
+        //command格式为"<varname> when <target>"
+        int space_count=0;
+        for(char c:command) if(c==' ') space_count++;
+        if(space_count==0){
+            string varname=command;
+            string varid=GXPass::number2ABC(GXPass::compile(varname));
+            // 等待var改变
+            string processid;
+            {
+                lock_guard<mutex> lock(map_mutex);
+                if(session_map.find(client) == session_map.end()){
+                    cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
+                    return "[ERROR]Client not registered or logined, please register or login first.";
+                }
+                processid = session_map[client];
+                if(memory_container.process_container.find(processid) == memory_container.process_container.end()){
+                    cout<<"[ERROR]Process not found.You can register now."<<endl;
+                    session_map.erase(client);
+                    return "[ERROR]Process not found.You can register now.";
+                }
+                if(memory_container.process_container[processid].Vars.find(varid) == memory_container.process_container[processid].Vars.end()){
+                    cout<<"[ERROR]Var not found"<<endl;
+                    return "[ERROR]Var not found";
+                }
             }
-            processid = session_map[client];
+            cout<<"#########################\n";
+            return wait_for_var_change(processid, varid);
+        }else{
+            string varname="";
+            string target="";
+            int space_count=0;
+            for(char c:command){
+                if(c==' '){
+                    space_count++;
+                    continue;
+                }
+                if(space_count==0){
+                    varname+=c;
+                }else if(space_count==2){
+                    target+=c;
+                }
+            }
+            string varid=GXPass::number2ABC(GXPass::compile(varname));
+            // 等待var改变
+            string processid;
+            {
+                lock_guard<mutex> lock(map_mutex);
+                if(session_map.find(client) == session_map.end()){
+                    cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
+                    return "[ERROR]Client not registered or logined, please register or login first.";
+                }
+                processid = session_map[client];
+                if(memory_container.process_container.find(processid) == memory_container.process_container.end()){
+                    cout<<"[ERROR]Process not found.You can register now."<<endl;
+                    session_map.erase(client);
+                    return "[ERROR]Process not found.You can register now.";
+                }
+                if(memory_container.process_container[processid].Vars.find(varid) == memory_container.process_container[processid].Vars.end()){
+                    cout<<"[ERROR]Var not found"<<endl;
+                    return "[ERROR]Var not found";
+                }
+            }
+            if(memory_container.process_container[processid].Vars[varid].Value!=target){
+                string ret="";
+                while(1){
+                    cout<<"-------------------------\n";
+                    ret=wait_for_var_change(processid, varid);
+                    cout<<"*************************\n";
+                    cout<<memory_container.process_container[processid].Vars[varid].Value<<endl<<target<<endl;
+                    if(memory_container.process_container[processid].Vars[varid].Value==target){
+                        return "Var changed to target value";
+                    }
+                }
+            }else return "Var already at target value";
         }
-        return wait_for_var_change(processid, varid);
     }
     cout<<"[ERROR]Unknown command: "<<command<<endl;
     return "[ERROR]Unknown command: "+command;
