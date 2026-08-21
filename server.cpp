@@ -702,9 +702,7 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
             if(memory_container.process_container[processid].Vars[varid].Value!=target){
                 string ret="";
                 while(1){
-                    cout<<"-------------------------\n";
                     ret=wait_for_var_change(processid, varid);
-                    cout<<"*************************\n";
                     cout<<memory_container.process_container[processid].Vars[varid].Value<<endl<<target<<endl;
                     if(memory_container.process_container[processid].Vars[varid].Value==target){
                         return "Var changed to target value";
