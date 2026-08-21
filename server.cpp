@@ -564,6 +564,7 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
             string set_command = "set var " + set_j.dump();
             return CommandExecutor(set_command, client);
         }
+        signal_wait_state(var_wait_map, processid + "\x1f" + varid);
         cout<<"Var sync completed"<<endl;
         return "Var sync completed";
     }
