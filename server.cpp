@@ -100,12 +100,55 @@ set<string> collect_var_ids(const ProcessContainer& pc){
     return ids;
 }
 
+set<string> collect_var_ids(const shared_ptr<ProcessContainer>& pc){
+    set<string> ids;
+    if(!pc){
+        return ids;
+    }
+    lock_guard<mutex> lock(pc->m);
+    for(const auto& [varid, _] : pc->Vars){
+        ids.insert(varid);
+    }
+    return ids;
+}
+
+shared_ptr<ProcessContainer> get_process_ptr(const string& processid){
+    lock_guard<mutex> lock(process_mutex);
+    auto it = memory_container.process_container.find(processid);
+    if(it == memory_container.process_container.end()){
+        return nullptr;
+    }
+    return it->second;
+}
+
+shared_ptr<VarContainer> get_var_ptr(const shared_ptr<ProcessContainer>& process, const string& varid){
+    if(!process){
+        return nullptr;
+    }
+    lock_guard<mutex> lock(process->m);
+    auto it = process->Vars.find(varid);
+    if(it == process->Vars.end()){
+        return nullptr;
+    }
+    return it->second;
+}
+
+bool get_session_processid(shared_ptr<ServerSession> client, string& processid){
+    lock_guard<mutex> lock(map_mutex);
+    auto it = session_map.find(client);
+    if(it == session_map.end()){
+        return false;
+    }
+    processid = it->second;
+    return true;
+}
+
 string wait_for_process_exit(const string& processid){
     auto state = get_wait_state(process_wait_map, processid);
     unsigned long long snapshot;
     {
-        lock_guard<mutex> process_lock(process_mutex);
-        if(memory_container.process_container.find(processid) == memory_container.process_container.end()){
+        auto process = get_process_ptr(processid);
+        if(!process){
             return "Process already exited";
         }
         snapshot = state->version.load(memory_order_acquire);
@@ -122,16 +165,16 @@ string wait_for_var_change(const string& processid, const string& varid){
     unsigned long long snapshot;
     long long baseline_timestamp = -1;
     {
-        lock_guard<mutex> process_lock(process_mutex);
-        auto pit = memory_container.process_container.find(processid);
-        if(pit == memory_container.process_container.end()){
+        auto process = get_process_ptr(processid);
+        if(!process){
             return "Var changed";
         }
-        auto vit = pit->second.Vars.find(varid);
-        if(vit == pit->second.Vars.end()){
+        lock_guard<mutex> process_lock(process->m);
+        auto vit = process->Vars.find(varid);
+        if(vit == process->Vars.end() || !vit->second){
             return "Var changed";
         }
-        baseline_timestamp = vit->second.Timestamp;
+        baseline_timestamp = vit->second->Timestamp;
         snapshot = state->version.load(memory_order_acquire);
     }
     unique_lock<mutex> lock(state->m);
@@ -277,15 +320,17 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
     if(operation_id==11){
         string processid;
         {
-            lock_guard<mutex> lock(map_mutex);
-            processid = session_map[client];
+            if(!get_session_processid(client, processid)){
+                cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
+                return "[ERROR]Client not registered or logined, please register or login first.";
+            }
         }
         set<string> old_var_ids;
         {
-            lock_guard<mutex> lock(process_mutex);
-            auto it = memory_container.process_container.find(processid);
-            if(it != memory_container.process_container.end()){
-                old_var_ids = collect_var_ids(it->second);
+            auto process = get_process_ptr(processid);
+            if(process){
+                lock_guard<mutex> lock(process->m);
+                old_var_ids = collect_var_ids(*process);
             }
         }
         json j;
@@ -299,8 +344,23 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
         ProcessContainer pc;
         pc.from_json(j);
         {
-            lock_guard<mutex> lock(process_mutex);
-            memory_container.process_container[processid] = pc;
+            auto process = get_process_ptr(processid);
+            if(!process){
+                auto new_process = make_shared<ProcessContainer>();
+                {
+                    lock_guard<mutex> lock(new_process->m);
+                    new_process->Vars = pc.Vars;
+                    new_process->Timestamp = pc.Timestamp;
+                    new_process->Deleted = pc.Deleted;
+                }
+                lock_guard<mutex> lock(process_mutex);
+                memory_container.process_container[processid] = new_process;
+            }else{
+                lock_guard<mutex> lock(process->m);
+                process->Vars = pc.Vars;
+                process->Timestamp = pc.Timestamp;
+                process->Deleted = pc.Deleted;
+            }
         }
         set<string> affected_var_ids = old_var_ids;
         for(const auto& [varid, _] : pc.Vars){
@@ -315,8 +375,10 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
     if(operation_id==12){
         string processid;
         {
-            lock_guard<mutex> lock(map_mutex);
-            processid = session_map[client];
+            if(!get_session_processid(client, processid)){
+                cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
+                return "[ERROR]Client not registered or logined, please register or login first.";
+            }
         }
         json j;
         try{
@@ -330,8 +392,24 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
         VarContainer v;
         v.from_json(j);
         {
-            lock_guard<mutex> lock(process_mutex);
-            memory_container.process_container[processid].Vars[varid] = v;
+            auto process = get_process_ptr(processid);
+            if(!process){
+                auto new_process = make_shared<ProcessContainer>();
+                {
+                    lock_guard<mutex> lock(process_mutex);
+                    memory_container.process_container[processid] = new_process;
+                }
+                process = new_process;
+            }
+            lock_guard<mutex> lock(process->m);
+            auto& slot = process->Vars[varid];
+            if(!slot){
+                slot = make_shared<VarContainer>();
+            }
+            slot->Name = v.Name;
+            slot->Value = v.Value;
+            slot->Timestamp = v.Timestamp;
+            slot->Deleted = v.Deleted;
         }
         signal_wait_state(var_wait_map, processid + "\x1f" + varid);
         cout<<"Var operation completed"<<endl;
@@ -340,16 +418,18 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
     if(operation_id==21){
         string processid;
         {
-            lock_guard<mutex> lock(map_mutex);
-            processid = session_map[client];
+            if(!get_session_processid(client, processid)){
+                cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
+                return "[ERROR]Client not registered or logined, please register or login first.";
+            }
         }
         bool found;
         json j;
         {
-            lock_guard<mutex> lock(process_mutex);
-            found = memory_container.process_container.find(processid) != memory_container.process_container.end();
+            auto process = get_process_ptr(processid);
+            found = (bool)process;
             if(found){
-                j = memory_container.process_container[processid].to_json();
+                j = process->to_json();
             }
         }
         if(!found){
@@ -363,20 +443,24 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
     if(operation_id==22){
         string processid;
         {
-            lock_guard<mutex> lock(map_mutex);
-            processid = session_map[client];
+            if(!get_session_processid(client, processid)){
+                cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
+                return "[ERROR]Client not registered or logined, please register or login first.";
+            }
         }
         string varid=GXPass::number2ABC(GXPass::compile(command));
         bool process_found;
         bool var_found;
         json j;
         {
-            lock_guard<mutex> lock(process_mutex);
-            process_found = memory_container.process_container.find(processid) != memory_container.process_container.end();
+            auto process = get_process_ptr(processid);
+            process_found = (bool)process;
             if(process_found){
-                var_found = memory_container.process_container[processid].Vars.find(varid) != memory_container.process_container[processid].Vars.end();
+                lock_guard<mutex> lock(process->m);
+                auto it = process->Vars.find(varid);
+                var_found = it != process->Vars.end() && it->second;
                 if(var_found){
-                    j = memory_container.process_container[processid].Vars[varid].to_json();
+                    j = it->second->to_json();
                 }
             }else{
                 var_found = false;
@@ -397,13 +481,14 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
     if(operation_id==31){
         string processid;
         {
-            lock_guard<mutex> lock(map_mutex);
-            processid = session_map[client];
+            if(!get_session_processid(client, processid)){
+                cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
+                return "[ERROR]Client not registered or logined, please register or login first.";
+            }
         }
         bool found;
         {
-            lock_guard<mutex> lock(process_mutex);
-            found = memory_container.process_container.find(processid) != memory_container.process_container.end();
+            found = (bool)get_process_ptr(processid);
         }
         if(!found){
             lock_guard<mutex> lock(map_mutex);
@@ -412,13 +497,13 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
             return "[ERROR]Process not found.You can register now.";
         }
         {
-            lock_guard<mutex> lock(process_mutex);
-            auto it = memory_container.process_container.find(processid);
-            if(it != memory_container.process_container.end()){
-                for(const auto& [varid, _] : it->second.Vars){
+            auto process = get_process_ptr(processid);
+            if(process){
+                lock_guard<mutex> lock(process->m);
+                for(const auto& [varid, _] : process->Vars){
                     signal_wait_state(var_wait_map, processid + "\x1f" + varid);
                 }
-                memory_container.process_container.erase(it);
+                process->Deleted = true;
             }
         }
         {
@@ -438,19 +523,23 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
     if(operation_id==32){
         string processid;
         {
-            lock_guard<mutex> lock(map_mutex);
-            processid = session_map[client];
+            if(!get_session_processid(client, processid)){
+                cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
+                return "[ERROR]Client not registered or logined, please register or login first.";
+            }
         }
         string varid=GXPass::number2ABC(GXPass::compile(command));
         bool process_found;
         bool var_found;
         {
-            lock_guard<mutex> lock(process_mutex);
-            process_found = memory_container.process_container.find(processid) != memory_container.process_container.end();
+            auto process = get_process_ptr(processid);
+            process_found = (bool)process;
             if(process_found){
-                var_found = memory_container.process_container[processid].Vars.find(varid) != memory_container.process_container[processid].Vars.end();
+                lock_guard<mutex> lock(process->m);
+                auto it = process->Vars.find(varid);
+                var_found = it != process->Vars.end() && it->second;
                 if(var_found){
-                    memory_container.process_container[processid].Vars.erase(varid);
+                    process->Vars.erase(varid);
                 }
             }else{
                 var_found = false;
@@ -475,13 +564,14 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
     if(operation_id==41){
         string processid;
         {
-            lock_guard<mutex> lock(map_mutex);
-            processid = session_map[client];
+            if(!get_session_processid(client, processid)){
+                cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
+                return "[ERROR]Client not registered or logined, please register or login first.";
+            }
         }
         bool found;
         {
-            lock_guard<mutex> lock(process_mutex);
-            found = memory_container.process_container.find(processid) != memory_container.process_container.end();
+            found = (bool)get_process_ptr(processid);
         }
         if(!found){
             lock_guard<mutex> lock(map_mutex);
@@ -501,15 +591,22 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
         new_pc.from_json(j);
         set<string> old_var_ids;
         {
-            lock_guard<mutex> lock(process_mutex);
-            auto it = memory_container.process_container.find(processid);
-            if(it != memory_container.process_container.end()){
-                old_var_ids = collect_var_ids(it->second);
+            auto process = get_process_ptr(processid);
+            if(process){
+                lock_guard<mutex> lock(process->m);
+                old_var_ids = collect_var_ids(*process);
             }
         }
         {
-            lock_guard<mutex> lock(process_mutex);
-            memory_container.process_container[processid].Sync(new_pc);
+            auto process = get_process_ptr(processid);
+            if(process){
+                process->Sync(new_pc);
+            }else{
+                auto new_process = make_shared<ProcessContainer>();
+                *new_process = new_pc;
+                lock_guard<mutex> lock(process_mutex);
+                memory_container.process_container[processid] = new_process;
+            }
         }
         set<string> affected_var_ids = old_var_ids;
         for(const auto& [varid, _] : new_pc.Vars){
@@ -524,13 +621,14 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
     if(operation_id==42){
         string processid;
         {
-            lock_guard<mutex> lock(map_mutex);
-            processid = session_map[client];
+            if(!get_session_processid(client, processid)){
+                cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
+                return "[ERROR]Client not registered or logined, please register or login first.";
+            }
         }
         bool found;
         {
-            lock_guard<mutex> lock(process_mutex);
-            found = memory_container.process_container.find(processid) != memory_container.process_container.end();
+            found = (bool)get_process_ptr(processid);
         }
         if(!found){
             lock_guard<mutex> lock(map_mutex);
@@ -549,14 +647,20 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
         string varid=GXPass::number2ABC(GXPass::compile(j["Name"]));
         bool var_exists;
         {
-            lock_guard<mutex> lock(process_mutex);
-            if(memory_container.process_container[processid].Vars.find(varid)==memory_container.process_container[processid].Vars.end()){
+            auto process = get_process_ptr(processid);
+            if(!process){
                 var_exists = false;
             }else{
-                var_exists = true;
-                VarContainer new_var;
-                new_var.from_json(j);
-                memory_container.process_container[processid].Vars[varid].Sync(new_var);
+                lock_guard<mutex> lock(process->m);
+                auto it = process->Vars.find(varid);
+                if(it == process->Vars.end() || !it->second){
+                    var_exists = false;
+                }else{
+                    var_exists = true;
+                    VarContainer new_var;
+                    new_var.from_json(j);
+                    it->second->Sync(new_var);
+                }
             }
         }
         if(!var_exists){
@@ -591,7 +695,7 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
         {
             lock_guard<mutex> lock(process_mutex);
             ProcessContainer pc;
-            memory_container.process_container[processid] = pc;
+            memory_container.process_container[processid] = make_shared<ProcessContainer>();
         }
         cout<<"Process "<<processid<<" registered."<<endl;
         return "Process registered";
@@ -599,6 +703,10 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
     if(operation_id==53){
         string subprocessid=GXPass::number2ABC(GXPass::compile(command));
         lock_guard<mutex> lock(map_mutex);
+        if(session_map.find(client) == session_map.end()){
+            cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
+            return "[ERROR]Client not registered or logined, please register or login first.";
+        }
         if(proof_map.find(subprocessid) != proof_map.end()){
             cout<<"[ERROR]Subprocess already exists, please use a different subprocess ID."<<endl;
             return "[ERROR]Subprocess already exists, please use a different subprocess ID.";
@@ -646,18 +754,21 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
             // 等待var改变
             string processid;
             {
-                lock_guard<mutex> lock(map_mutex);
-                if(session_map.find(client) == session_map.end()){
+                if(!get_session_processid(client, processid)){
                     cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
                     return "[ERROR]Client not registered or logined, please register or login first.";
                 }
-                processid = session_map[client];
-                if(memory_container.process_container.find(processid) == memory_container.process_container.end()){
+                if(!get_process_ptr(processid)){
                     cout<<"[ERROR]Process not found.You can register now."<<endl;
-                    session_map.erase(client);
+                    {
+                        lock_guard<mutex> lock(map_mutex);
+                        session_map.erase(client);
+                    }
                     return "[ERROR]Process not found.You can register now.";
                 }
-                if(memory_container.process_container[processid].Vars.find(varid) == memory_container.process_container[processid].Vars.end()){
+                auto process = get_process_ptr(processid);
+                lock_guard<mutex> lock(process->m);
+                if(process->Vars.find(varid) == process->Vars.end()){
                     cout<<"[ERROR]Var not found"<<endl;
                     return "[ERROR]Var not found";
                 }
@@ -683,28 +794,42 @@ string CommandExecutor(string command,shared_ptr<ServerSession> client){
             // 等待var改变
             string processid;
             {
-                lock_guard<mutex> lock(map_mutex);
-                if(session_map.find(client) == session_map.end()){
+                if(!get_session_processid(client, processid)){
                     cout<<"[ERROR]Client not registered or logined, please register or login first."<<endl;
                     return "[ERROR]Client not registered or logined, please register or login first.";
                 }
-                processid = session_map[client];
-                if(memory_container.process_container.find(processid) == memory_container.process_container.end()){
+                if(!get_process_ptr(processid)){
                     cout<<"[ERROR]Process not found.You can register now."<<endl;
-                    session_map.erase(client);
+                    {
+                        lock_guard<mutex> lock(map_mutex);
+                        session_map.erase(client);
+                    }
                     return "[ERROR]Process not found.You can register now.";
                 }
-                if(memory_container.process_container[processid].Vars.find(varid) == memory_container.process_container[processid].Vars.end()){
+                auto process = get_process_ptr(processid);
+                lock_guard<mutex> lock(process->m);
+                if(process->Vars.find(varid) == process->Vars.end()){
                     cout<<"[ERROR]Var not found"<<endl;
                     return "[ERROR]Var not found";
                 }
             }
-            if(memory_container.process_container[processid].Vars[varid].Value!=target){
+            auto process = get_process_ptr(processid);
+            auto var = get_var_ptr(process, varid);
+            if(!var){
+                cout<<"[ERROR]Var not found"<<endl;
+                return "[ERROR]Var not found";
+            }
+            if(var->Value!=target){
                 string ret="";
                 while(1){
                     ret=wait_for_var_change(processid, varid);
-                    cout<<memory_container.process_container[processid].Vars[varid].Value<<endl<<target<<endl;
-                    if(memory_container.process_container[processid].Vars[varid].Value==target){
+                    process = get_process_ptr(processid);
+                    var = get_var_ptr(process, varid);
+                    if(!var){
+                        return "Var changed";
+                    }
+                    cout<<var->Value<<endl<<target<<endl;
+                    if(var->Value==target){
                         return "Var changed to target value";
                     }
                 }

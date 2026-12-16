@@ -1,6 +1,8 @@
 #ifndef __COLY_HPP__
 #define __COLY_HPP__
 
+#define COLY_VERSION "2.4.2"
+
 #include <iostream>
 #include <string>
 #include <cstdio>
@@ -41,13 +43,50 @@ std::vector<ProcessID> subprocesses;
 std::mutex subprocess_mutex;
 #ifdef _WIN32
 std::vector<HANDLE> subprocessJobs;
+
+// Escape a Windows command-line argument.
+static std::string QuoteWindowsArgument(const std::string& arg)
+{
+    std::string result = "\"";
+    size_t backslashes = 0;
+
+    for (char c : arg)
+    {
+        if (c == '\\')
+        {
+            ++backslashes;
+        }
+        else if (c == '"')
+        {
+            result.append(backslashes * 2 + 1, '\\');
+            result += '"';
+            backslashes = 0;
+        }
+        else
+        {
+            result.append(backslashes, '\\');
+            backslashes = 0;
+            result += c;
+        }
+    }
+
+    // Escape trailing backslashes before the closing quote.
+    result.append(backslashes * 2, '\\');
+    result += '"';
+
+    return result;
+}
+
 #endif
+
 
 void StartProcess(
     const std::string& filepath,
     const std::vector<std::string>& argv,
     std::function<void(const std::string&)> onOutput)
 {
+    if (filepath.empty())
+        return;
 
 #ifdef _WIN32
 
@@ -61,24 +100,51 @@ void StartProcess(
     if (!CreatePipe(&hRead, &hWrite, &sa, 0))
         return;
 
-    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+    if (!SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0))
+    {
+        CloseHandle(hRead);
+        CloseHandle(hWrite);
+        return;
+    }
+
+    // Use NUL as child stdin.
+    HANDLE hNull = CreateFileA(
+        "NUL",
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &sa,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL);
+
+    if (hNull == INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(hRead);
+        CloseHandle(hWrite);
+        return;
+    }
 
     STARTUPINFOA si{};
     PROCESS_INFORMATION pi{};
+
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = hNull;
     si.hStdOutput = hWrite;
-    si.hStdError  = hWrite;
+    si.hStdError = hWrite;
 
-    std::string cmd = "\"" + filepath + "\"";
+    // Build a properly escaped command line.
+    std::string cmd = QuoteWindowsArgument(filepath);
+
     for (const auto& a : argv)
-        cmd += " \"" + a + "\"";
+    {
+        cmd += " ";
+        cmd += QuoteWindowsArgument(a);
+    }
 
-    char* cmdCStr = new char[cmd.size() + 1];
-    std::strcpy(cmdCStr, cmd.c_str());
     BOOL ok = CreateProcessA(
-        NULL,
-        cmdCStr,
+        filepath.c_str(),
+        cmd.data(),
         NULL,
         NULL,
         TRUE,
@@ -88,12 +154,55 @@ void StartProcess(
         &si,
         &pi);
 
+    CloseHandle(hNull);
     CloseHandle(hWrite);
 
     if (!ok)
     {
         CloseHandle(hRead);
         return;
+    }
+
+    // Register process and create its Job Object BEFORE
+    // starting the output-reading thread.
+    {
+        std::lock_guard<std::mutex> lock(subprocess_mutex);
+
+        subprocesses.push_back(pi.dwProcessId);
+
+        HANDLE hJob = CreateJobObjectA(NULL, NULL);
+
+        if (hJob != NULL)
+        {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+
+            jeli.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+            BOOL configured = SetInformationJobObject(
+                hJob,
+                JobObjectExtendedLimitInformation,
+                &jeli,
+                sizeof(jeli));
+
+            BOOL assigned = FALSE;
+
+            if (configured)
+            {
+                assigned = AssignProcessToJobObject(
+                    hJob,
+                    pi.hProcess);
+            }
+
+            if (assigned)
+            {
+                subprocessJobs.push_back(hJob);
+            }
+            else
+            {
+                CloseHandle(hJob);
+            }
+        }
     }
 
     std::thread([hRead, pi, onOutput]() {
@@ -104,28 +213,57 @@ void StartProcess(
         {
             DWORD bytesAvailable = 0;
 
-            if (!PeekNamedPipe(hRead, NULL, 0, NULL, &bytesAvailable, NULL))
-                break;
-
-            if (bytesAvailable > 0)
+            if (!PeekNamedPipe(
+                hRead,
+                NULL,
+                0,
+                NULL,
+                &bytesAvailable,
+                NULL))
             {
-                DWORD bytesRead = 0;
-                DWORD maxSize = sizeof(buffer) - 1;
-                DWORD toRead = (bytesAvailable < maxSize) ? bytesAvailable : maxSize;
-
-                if (ReadFile(hRead, buffer, toRead, &bytesRead, NULL) && bytesRead > 0)
-                {
-                    buffer[bytesRead] = 0;
-                    onOutput(std::string(buffer));
-                }
+                // Broken pipe / EOF / read error.
+                break;
             }
 
-            DWORD exitCode = 0;
-            if (GetExitCodeProcess(pi.hProcess, &exitCode) &&
-                exitCode != STILL_ACTIVE)
+            if (bytesAvailable == 0)
+            {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(10));
+
+                continue;
+            }
+
+            DWORD bytesRead = 0;
+
+            DWORD toRead = (bytesAvailable < sizeof(buffer))
+                ? bytesAvailable
+                : static_cast<DWORD>(sizeof(buffer));
+
+            if (!ReadFile(
+                hRead,
+                buffer,
+                toRead,
+                &bytesRead,
+                NULL))
+            {
+                break;
+            }
+
+            if (bytesRead == 0)
                 break;
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            if (onOutput)
+            {
+                try
+                {
+                    onOutput(std::string(buffer, bytesRead));
+                }
+                catch (...)
+                {
+                    // Prevent user callback exceptions from
+                    // terminating the detached thread.
+                }
+            }
         }
 
         CloseHandle(hRead);
@@ -133,97 +271,187 @@ void StartProcess(
         CloseHandle(pi.hThread);
 
     }).detach();
-    {
-        std::lock_guard<std::mutex> lock(subprocess_mutex);
-        subprocesses.push_back(pi.dwProcessId);
-#ifdef _WIN32
-        HANDLE hJob = CreateJobObjectA(NULL, NULL);
-        if (hJob != NULL)
-        {
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
-            jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
-            AssignProcessToJobObject(hJob, pi.hProcess);
-            subprocessJobs.push_back(hJob);
-        }
-#endif
-    }
 
 
 #else
 
     int pipefd[2];
+
     if (pipe(pipefd) == -1)
         return;
 
     pid_t pid = fork();
 
+    if (pid < 0)
+    {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return;
+    }
+
     if (pid == 0)
     {
+        // Child process.
+
         if (setpgid(0, 0) == -1)
             _exit(1);
 
-        dup2(pipefd[1], STDOUT_FILENO);
-        dup2(pipefd[1], STDERR_FILENO);
+        if (dup2(pipefd[1], STDOUT_FILENO) == -1)
+            _exit(1);
+
+        if (dup2(pipefd[1], STDERR_FILENO) == -1)
+            _exit(1);
 
         close(pipefd[0]);
         close(pipefd[1]);
 
         std::vector<char*> args;
+
         args.push_back(const_cast<char*>(filepath.c_str()));
+
         for (const auto& a : argv)
+        {
             args.push_back(const_cast<char*>(a.c_str()));
+        }
+
         args.push_back(nullptr);
 
         execvp(filepath.c_str(), args.data());
-        _exit(1);
+
+        _exit(127);
     }
-    else if (pid > 0)
+
+    // Parent process.
+
+    close(pipefd[1]);
+
+    int flags = fcntl(pipefd[0], F_GETFL, 0);
+
+    if (flags == -1 ||
+        fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK) == -1)
     {
-        close(pipefd[1]);
+        close(pipefd[0]);
 
-        int flags = fcntl(pipefd[0], F_GETFL, 0);
-        fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
+        kill(-pid, SIGKILL);
 
-        std::thread([pipefd, pid, onOutput]() {
+        while (waitpid(pid, nullptr, 0) == -1 && errno == EINTR)
+        {
+        }
 
-            char buffer[4096];
+        return;
+    }
 
+    {
+        std::lock_guard<std::mutex> lock(subprocess_mutex);
+        subprocesses.push_back(pid);
+    }
+
+    std::thread([fd = pipefd[0], pid, onOutput]() {
+
+        char buffer[4096];
+
+        bool pipeEOF = false;
+        bool processExited = false;
+
+        while (!pipeEOF || !processExited)
+        {
             struct pollfd pfd{};
-            pfd.fd = pipefd[0];
-            pfd.events = POLLIN;
 
-            while (true)
+            pfd.fd = fd;
+            pfd.events = POLLIN | POLLHUP;
+
+            int ret = poll(&pfd, 1, 50);
+
+            if (ret == -1)
             {
-                int ret = poll(&pfd, 1, 50);
+                if (errno == EINTR)
+                    continue;
 
-                if (ret > 0 && (pfd.revents & POLLIN))
-                {
-                    ssize_t count = read(pipefd[0], buffer, sizeof(buffer) - 1);
-                    if (count > 0)
-                    {
-                        buffer[count] = 0;
-                        onOutput(std::string(buffer));
-                    }
-                }
-
-                int status = 0;
-                pid_t result = waitpid(pid, &status, WNOHANG);
-                if (result == pid)
-                    break;
+                break;
             }
 
-            close(pipefd[0]);
+            if (ret > 0 &&
+                (pfd.revents & (POLLIN | POLLHUP | POLLERR)))
+            {
+                // Drain all currently available data.
+                while (true)
+                {
+                    ssize_t count = read(fd, buffer, sizeof(buffer));
 
-        }).detach();
-        {
-            std::lock_guard<std::mutex> lock(subprocess_mutex);
-            subprocesses.push_back(pid);
+                    if (count > 0)
+                    {
+                        if (onOutput)
+                        {
+                            try
+                            {
+                                onOutput(std::string(
+                                    buffer,
+                                    static_cast<size_t>(count)));
+                            }
+                            catch (...)
+                            {
+                                // Ignore callback exceptions.
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    if (count == 0)
+                    {
+                        pipeEOF = true;
+                        break;
+                    }
+
+                    if (errno == EINTR)
+                        continue;
+
+                    if (errno == EAGAIN || errno == EWOULDBLOCK)
+                        break;
+
+                    pipeEOF = true;
+                    break;
+                }
+            }
+
+            // Reap child process without blocking.
+            if (!processExited)
+            {
+                int status = 0;
+
+                pid_t result = waitpid(pid, &status, WNOHANG);
+
+                if (result == pid)
+                {
+                    processExited = true;
+                }
+                else if (result == -1)
+                {
+                    if (errno != EINTR)
+                        processExited = true;
+                }
+            }
+
+            // If the child exited but the pipe still has data,
+            // continue polling and draining until EOF.
         }
-    }
+
+        close(fd);
+
+        // Ensure the child is reaped.
+        if (!processExited)
+        {
+            while (waitpid(pid, nullptr, 0) == -1 &&
+                errno == EINTR)
+            {
+            }
+        }
+
+    }).detach();
 
 #endif
 }
+
 void RunCommand(const std::string& command)
 {
     std::vector<std::string> args;
@@ -294,7 +522,8 @@ std::vector<std::string> skipsynclist = {
     "InputLine",
     "NoReg",
     "Size",
-    "ASCII"
+    "ASCII",
+    "ColyVersion"
 };
 // Structure to hold information about defined variables, codes, and positions
 // It includes type, name, language, content, code information, and variable type
@@ -339,9 +568,10 @@ struct defineinfo {
             return std::to_string(content.size());
         }else if(name == "ASCII"){
             return GXPass::c12c2<char,std::string>((char)(GXPass::c12c2<std::string,int>(content)));
+        }else if(name == "ColyVersion"){
+            return COLY_VERSION;
         }
         return content;
-        return "ERROR: Undefined type";
     }
 };
 // Map to store defined positions
@@ -354,8 +584,6 @@ std::map<std::string, bool> compiledcode;
 std::map<std::string, defineinfo> definedfunction;
 std::string GetVarValue(std::string varname, NetworkSession& session){
     if(definedvar.find(varname) != definedvar.end()){
-        return definedvar[varname].getvalue(session);
-    } else if(definedvar.find(varname) != definedvar.end()){
         return definedvar[varname].getvalue(session);
     } else {
         std::string command="get var "+varname;
@@ -457,6 +685,7 @@ defineinfo judgedefine(std::string content, NetworkSession& session, bool &defin
     }else if(infotype >=4&&type == "function"){
         definedfunction[info.name] = info;
         defining = false;
+        // TODO:
     }
     if(!left.empty()){
         std::string value = getSyntaxValue(left, session);
@@ -633,13 +862,18 @@ void usedefine(const std::string &content, NetworkSession& session, bool wait=tr
     else{
         if((compiledcode.find(codename) != compiledcode.end() && compiledcode[codename]) || !getneedcompile(info.language, session)){
             RunCommand(command);
+        }else{
+            std::cout<<"Jumped \'usewithoutdefine\' because ";
+            if(compiledcode.find(codename) == compiledcode.end() || !compiledcode[codename]) std::cout<<"the code has not been compiled yet"<<std::endl;
+            else if(getneedcompile(info.language, session)) std::cout<<"the code needs to be compiled"<<std::endl;
+            else std::cout<<"unknown reason"<<std::endl;
         }
     }
 }
 // Print the content to the console, handling variables and newlines
 // This function replaces variables with their values and prints the content to the console
 void print(const std::string &content, NetworkSession& session) {
-    std::cout<< getSyntaxValue(content, session);
+    std::cout<< getSyntaxValue(content, session)<<std::flush;
 }
 std::string definevarcommand(const defineinfo &info, NetworkSession& session){
     if(info.isprivate == true) return "";

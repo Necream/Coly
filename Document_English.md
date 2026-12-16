@@ -1,13 +1,15 @@
-# Coly v2.3.2
+# Coly v2.4.2
 
 This document was edited in **English**.
-Translated by **GPT-5.4-Mini**
+Translated by **DeepSeek V4.1 Flash 1214**
 
 ---
 
 ## Updated Content
 
-- Fixed an issue where `sync` would not trigger `wait` to exit.
+- Added the `ColyVersion` functional variable, which contains the current Coly version.
+- Fixed an issue where `print` did not flush its output, causing child process output to be lost.
+- Fixed the disorganized subprocess management and resolved the memory and process risks of `usewithoutwait`.
 
 ## Installation and Usage
 
@@ -87,6 +89,9 @@ Please note that `ColyVariableSyncService` does **not** encrypt your data. If yo
 
 ## Changelog
 
+- 2.3.2
+Fixed an issue where `sync` would not trigger `wait` to exit.
+
 - 2.3.1
 Fixed a parsing error for the `wait` command in `server`.
 
@@ -122,8 +127,7 @@ This update adds two functional variables, `Size` and `ASCII`, which cannot be s
 This update fixes an issue where Coly could create the same `subprocessID` within the same millisecond when creating subprocesses, preventing child processes from starting.
 
 - 1.5.3:
-In this update, we fixed an issue where `Input` and `InputLine` could become unusable on Linux because `'
-'` and `'
+In this update, we fixed an issue where `Input` and `InputLine` could become unusable on Linux because `'\r'` and `'\n'` were not handled properly.
 In this update, we added `privatevar` and `privatecode`, which are not synchronized to the **Server** and can significantly improve performance when synchronization is not needed.
 We added the `OnlyCompile` and `NoReg` variables. `NoReg` is not synchronized to `ColyVariableSyncService`.
 **Please note that if you set `NoReg = true`, then `OnlyCompile` will also not take effect, because the `OnlyCompile` flag is passed through VariableSyncService.**
@@ -150,7 +154,7 @@ Support for standalone functions written in other languages is still under devel
 - We natively support **C++** and **Python**. If you need variable synchronization for other languages, please write your own synchronization program or search online for an available one. **However, please note that if you use programs from the internet, we cannot guarantee the safety of your computer or code. If you do not trust the developer, please back up your code.**
 - ~~**`import` in InteractiveColy is unavailable because of Coly performance optimizations!**~~ **Starting from v0.3.0, `import` became a new command that you can use in InteractiveColy, and the original performance optimizations were not removed. We kept both parts of the code.**
 - ~~Please note that if you frequently use languages that require compilation, your language may **be recompiled**. This issue will be fixed in a future update.~~ **Fixed in v0.3.0 by adding a compiled-state check to save time. Please note that your code may be replaced after compilation; this will be fixed later in SafeColy.**
-- **SafeColy Plan**: SafeColy is Coly's closed-source tool for encrypting and storing your code using GXPass technology while keeping the source code only in memory. **SafeColy will remain an open-source project together with Coly.**
+- **SafeColy Plan**: SafeColy is Coly's proprietary tool for encrypting and storing your code using GXPass technology while keeping the source code only in memory; this does not mean SafeColy is a closed-source project. **SafeColy will always remain an open-source project together with Coly.**
   - SafeColy technical details: Use the SafeColy toolchain to input your `.cly` script, which outputs a `.cpp` file and compiles it automatically. Every time you compile with SafeColy, the resulting file will be different, even for the same source file, because SafeColy uses random strings as encryption and decryption passwords.
   - SafeColy application: As NCSoft's first fully refined compiled programming language with an interpreted core, SafeColy will be used in the upgraded version of GXCC as the GXCC Runtime Framework.
 
@@ -346,6 +350,17 @@ For example:
 define var named ASCII with 65
 print $ASCII
 # Should output A
+```
+
+##### ColyVersion
+
+`ColyVersion` lets you access the current Coly version. Please note that the Server and Coly should be a matched pair, so `ColyVersion` can represent the version of the entire Coly core.
+Please note that, like `Input` and `InputLine`, `ColyVersion` must be defined in advance before use.
+For example:
+```
+define var named ColyVersion
+print $ColyVersion
+# Should output a version number like '2.4.2'; the output does not include quotes.
 ```
 
 ##### [Language]:

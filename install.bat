@@ -13,24 +13,6 @@ set CONFIG_FILE=InteractiveColy.cly
 set LANGSYNC_DIR=%CURRENT_DIR%\LanguageSyncLib
 
 :: ===================== 1. Detect Compiler =====================
-echo Step 1/7: Detecting compiler (cl/g++)...
-
-where cl > nul 2>&1
-if not errorlevel 1 (
-    set COMPILER=cl
-    echo Detected MSVC cl.exe
-) else (
-    where g++ > nul 2>&1
-    if not errorlevel 1 (
-        set COMPILER=g++
-        echo Detected MinGW g++
-    ) else (
-        echo Error: No compiler found!
-        echo Please install MSVC (cl.exe) or MinGW (g++), and add to PATH.
-        pause
-        exit /b 1
-    )
-)
 
 :: ===================== 2. Create Target Directories =====================
 echo Step 2/7: Creating target directories...

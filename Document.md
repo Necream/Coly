@@ -1,4 +1,4 @@
-# Coly v2.3.2
+# Coly v2.4.2
 
 This document was edited in **Chinese**.
 
@@ -6,7 +6,9 @@ This document was edited in **Chinese**.
 
 ## 更新的内容
 
-- 修复了`sync`不会触发`wait`跳出的问题。
+- 新增了`ColyVersion`功能变量，其内容是当前Coly的版本。
+- 修复了`print`没有刷新输出内容导致子进程输出丢失的问题。
+- 修复了子进程管理混乱的问题，解决了`usewithoutwait`的内存和进程风险问题。
 
 ## 安装和使用
 
@@ -85,6 +87,9 @@ sudo chown nobody:nogroup /usr/local/share/Coly -R
 请注意，`ColyVariableSyncService`不会加密你的数据。所以如果有数据保护的需求请更改代码删掉所有的输出，不影响**Client**的功能。
 
 ## 更新日志
+
+- 2.3.2
+修复了`sync`不会触发`wait`跳出的问题。
 
 - 2.3.1
 修复了`server`中`wait`指令的解析错误。
@@ -343,6 +348,17 @@ print $Size
 define var named ASCII with 65
 print $ASCII
 #应输出A
+```
+
+##### ColyVersion
+
+`ColyVersion`允许你访问当前Coly的版本。请注意，Server与Coly应是配套的所以`ColyVersion`可以代表整个Coly内核的版本。
+请注意，`ColyVersion`与`Input`和`InputLine`类似需要提前定义才可以使用。
+例如：
+```
+define var named ColyVersion
+print $ColyVersion
+# 应输出类似于'2.4.2'的版本号，输出不携带引号。
 ```
 
 ##### [Language]:
