@@ -4,6 +4,7 @@
 # =========================
 
 import json
+import struct
 import time
 import socket
 
@@ -13,6 +14,16 @@ __version__ = "1.0.1"
 # =========================
 # Network Session (C++ NetworkSession*)
 # =========================
+def recv_exact(sock: socket.socket, size: int) -> bytes:
+    data = bytearray()
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise ConnectionError("Connection closed while receiving data.")
+        data.extend(chunk)
+    return bytes(data)
+
+
 class NetworkSession:
     def __init__(self):
         self.sock: socket.socket | None = None
@@ -26,8 +37,10 @@ class NetworkSession:
             return "[ERROR] Not connected to server."
 
         try:
-            self.sock.sendall(msg.encode("utf-8"))
-            data = self.sock.recv(65535)
+            payload = msg.encode("utf-8")
+            self.sock.sendall(struct.pack(">I", len(payload)) + payload)
+            length = struct.unpack(">I", recv_exact(self.sock, 4))[0]
+            data = recv_exact(self.sock, length) if length > 0 else b""
             return data.decode("utf-8")
         except Exception as e:
             return f"[ERROR] {str(e)}"

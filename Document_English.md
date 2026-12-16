@@ -1,4 +1,4 @@
-# Coly v2.4.2
+# Coly v3.1.5
 
 This document was edited in **English**.
 Translated by **DeepSeek V4.1 Flash 1214**
@@ -7,13 +7,17 @@ Translated by **DeepSeek V4.1 Flash 1214**
 
 ## Updated Content
 
-- Added the `ColyVersion` functional variable, which contains the current Coly version.
-- Fixed an issue where `print` did not flush its output, causing child process output to be lost.
-- Fixed the disorganized subprocess management and resolved the memory and process risks of `usewithoutwait`.
+- Changed the contents of transmitted data packets, which is incompatible with 2.x.x versions.
+- Added an explanation printed when `usewithoutwait` skips execution due to unmet runtime conditions.
+- Fixed the path issue when Coly reads code and uses `import lib`, and fixed absolute path support on multiple platforms.
+- Fixed an issue where the `NoReg` flag was ineffective.
+- Fixed an issue where `usewithoutwait` mistakenly treated everything as executable.
+- Fixed an issue on Windows where `usewithoutwait` could not start code blocks using bare command names (such as Python's `py`), and added output of the Win32 error code when startup fails.
+- Fixed an issue where Coly could encounter duplicate `processID` conflicts during rapid launches, preventing startup.
 
 ## Installation and Usage
 
-Please prefer the installation script; if you need to install manually, follow the directory structure and steps used by the script.
+Please use the installation script whenever possible; if you need to install manually, follow the directory structure and steps used by the script.
 For all supported systems, you need to install the `ColyPythonSync` library.
 Run `pip install .` in the `./LanguageSyncLib/ColyPythonSync/` folder of this project.
 
@@ -89,6 +93,11 @@ Please note that `ColyVariableSyncService` does **not** encrypt your data. If yo
 
 ## Changelog
 
+- 2.4.2
+Added the `ColyVersion` functional variable, which contains the current Coly version.
+Fixed an issue where `print` did not flush its output, causing child process output to be lost.
+Fixed the issue of disorganized subprocess management and resolved the memory and process risks of `usewithoutwait`.
+
 - 2.3.2
 Fixed an issue where `sync` would not trigger `wait` to exit.
 
@@ -105,7 +114,7 @@ Fixed the Linux installation script.
 Fixed an issue where the server would accidentally delete connection credentials.
 
 - 2.0.4
-Fixed an issue where code blocks might not register during registration.
+Fixed an issue where a code block might fail to register during registration.
 Added missing environment variables to the documentation.
 
 - 2.0.3
@@ -141,7 +150,7 @@ We added the `OnlyCompile` and `NoReg` variables. `NoReg` is not synchronized to
 
 Coly is a **simple and easy-to-learn** programming language that supports referencing other programming languages within a single code block to make it easier for beginners, allowing you to fully leverage the strengths of each language to **reduce code volume**.
 Coly uses linguistic logic rather than mathematical logic, which makes code more readable. However, the **drawback is that writing code becomes less straightforward**.
-**Coly will be updated for a long time**, and each update will guarantee **a certain level of** compatibility.
+**Coly will be updated over the long term**, and each update will guarantee **a certain level of** compatibility.
 Coly can **synchronize variables** between different code blocks to improve development efficiency, so Coly can be used as a software Runtime Framework.
 Coly only synchronizes variables of specific types that were specially developed for Coly, while **all Coly code is synchronized**.
 Support for standalone functions written in other languages is still under development.
@@ -151,7 +160,7 @@ Support for standalone functions written in other languages is still under devel
 ### Features
 
 - Coly synchronizes the variables in your code that use the auto-sync variable types defined by Coly. Usage is simple: just assign values to Coly variables. If you need to use a Coly variable, read the Coly variable.
-- We natively support **C++** and **Python**. If you need variable synchronization for other languages, please write your own synchronization program or search online for an available one. **However, please note that if you use programs from the internet, we cannot guarantee the safety of your computer or code. If you do not trust the developer, please back up your code.**
+- By default, we support **C++** and **Python**. If you need variable synchronization for other languages, please write your own synchronization program or search online for an available one. **However, please note that if you use programs from the internet, we cannot guarantee the safety of your computer or code. If you do not trust the developer, please back up your code.**
 - ~~**`import` in InteractiveColy is unavailable because of Coly performance optimizations!**~~ **Starting from v0.3.0, `import` became a new command that you can use in InteractiveColy, and the original performance optimizations were not removed. We kept both parts of the code.**
 - ~~Please note that if you frequently use languages that require compilation, your language may **be recompiled**. This issue will be fixed in a future update.~~ **Fixed in v0.3.0 by adding a compiled-state check to save time. Please note that your code may be replaced after compilation; this will be fixed later in SafeColy.**
 - **SafeColy Plan**: SafeColy is Coly's proprietary tool for encrypting and storing your code using GXPass technology while keeping the source code only in memory; this does not mean SafeColy is a closed-source project. **SafeColy will always remain an open-source project together with Coly.**
@@ -217,6 +226,17 @@ YourFunction 123
 
 `use` lets you use a `code` block, as shown in `Example 1`.
 **`use` will continue running from the current Coly reading position.**
+
+#### usewithoutwait
+
+`usewithoutwait` works exactly the same way as `use`, but it **does not wait for the code block to finish running**; instead, it continues to the next line immediately after starting the child process.
+
+- The child process's standard output and standard error are captured and printed to the Coly console, but when the output appears depends on the child process itself. For example, in Python it is recommended to use `flush=True` in `print`; otherwise, output may be buffered until the process exits before being displayed.
+- The child process's standard input is connected to `NUL` (Windows) or `/dev/null` (Linux), so interactive input such as `input()` cannot be used in a `usewithoutwait` code block.
+- This mode is suitable for starting resident services or long-running tasks; you can use `killallsubprocess` to terminate these child processes.
+- On Windows, when Coly exits, it automatically terminates child processes started by `usewithoutwait` (Job Object mechanism); on Linux, you need to use `killallsubprocess` to clean them up manually.
+- For languages that require compilation (such as C++), you need to run the code block once with `use` to complete compilation, after which `usewithoutwait` can directly start the compiled program.
+- On Windows, like `use`, `usewithoutwait` searches `PATH`, so Python's `py $ *` in `LanguageMap.json` can be used directly; if startup fails, Coly outputs the corresponding Win32 error code.
 
 #### jump
 
@@ -370,7 +390,7 @@ This series of functional variables overrides the settings in `LanguageMap.json`
 ###### [Language]:needcompile
 
 This variable defines whether your language needs compilation; the value should be `true` or `false`.
-This must be defined for both interpreted and compiled variables.
+This must be defined for both interpreted and compiled languages.
 
 ###### [Language]:extension
 
@@ -601,3 +621,7 @@ if InitColySyncService(argv)==0 :
 A = RegColyVar("A")
 A = "Hello Coly Server!"
 ```
+
+## Transmission Protocol
+
+TODO:

@@ -1,4 +1,4 @@
-# Coly v2.4.2
+# Coly v3.1.5
 
 This document was edited in **Chinese**.
 
@@ -6,9 +6,13 @@ This document was edited in **Chinese**.
 
 ## 更新的内容
 
-- 新增了`ColyVersion`功能变量，其内容是当前Coly的版本。
-- 修复了`print`没有刷新输出内容导致子进程输出丢失的问题。
-- 修复了子进程管理混乱的问题，解决了`usewithoutwait`的内存和进程风险问题。
+- 更改了传输数据包的内容，与2.x.x版本不兼容。
+- 新增了`usewithoutwait`在不符合运行条件时跳过的输出说明。
+- 修复了Coly在读取代码并使用`import lib`时的路径问题并修复了多平台绝对路径支持。
+- 修复了`NoReg`标记无效的问题。
+- 修复了`usewithoutwait`意外全部判断可以执行的问题。
+- 修复了 Windows 下`usewithoutwait`无法启动使用裸命令名（例如 Python 的`py`）的代码块的问题，并在启动失败时输出 Win32 错误码。
+- 修复了Coly在密集启动时可能导致processID重复冲突无法启动。
 
 ## 安装和使用
 
@@ -87,6 +91,11 @@ sudo chown nobody:nogroup /usr/local/share/Coly -R
 请注意，`ColyVariableSyncService`不会加密你的数据。所以如果有数据保护的需求请更改代码删掉所有的输出，不影响**Client**的功能。
 
 ## 更新日志
+
+- 2.4.2
+新增了`ColyVersion`功能变量，其内容是当前Coly的版本。
+修复了`print`没有刷新输出内容导致子进程输出丢失的问题。
+修复了子进程管理混乱的问题，解决了`usewithoutwait`的内存和进程风险问题。
 
 - 2.3.2
 修复了`sync`不会触发`wait`跳出的问题。
@@ -215,6 +224,17 @@ YourFunction 123
 
 `use`能够让你使用`code`，使用时如`示例 1`所示。
 **`use`会保持当前Coly的读取进度继续运行。**
+
+#### usewithoutwait
+
+`usewithoutwait`的用法与`use`完全相同，但它**不会等待代码块运行结束**，而是启动子进程后立即继续执行下一行。
+
+- 子进程的标准输出和标准错误会被捕获并打印到 Coly 的控制台，但输出时机取决于子进程自身。例如 Python 建议在`print`中使用`flush=True`，否则输出可能被缓冲到进程结束才显示。
+- 子进程的标准输入被连接到`NUL`（Windows）或`/dev/null`（Linux），因此不能在`usewithoutwait`的代码块中使用`input()`等交互输入。
+- 该模式适合启动常驻服务或长时间运行的任务，可以使用`killallsubprocess`结束这些子进程。
+- 在 Windows 下，Coly 退出时会自动结束由`usewithoutwait`启动的子进程（Job Object 机制）；Linux 下需要使用`killallsubprocess`手动清理。
+- 对于需要编译的语言（如 C++），需要先用`use`运行一次完成编译，之后`usewithoutwait`才能直接启动已编译的程序。
+- 在 Windows 下，`usewithoutwait`与`use`一样会搜索`PATH`，因此`LanguageMap.json`中 Python 的`py $ *`可以直接使用；如果启动失败，Coly 会输出对应的 Win32 错误码。
 
 #### jump
 
@@ -599,3 +619,7 @@ if InitColySyncService(argv)==0 :
 A = RegColyVar("A")
 A = "Hello Coly Server!"
 ```
+
+## 传输协议
+
+TODO:

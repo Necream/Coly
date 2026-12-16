@@ -1,7 +1,7 @@
 #ifndef __COLY_HPP__
 #define __COLY_HPP__
 
-#define COLY_VERSION "2.4.2"
+#define COLY_VERSION "3.1.5"
 
 #include <iostream>
 #include <string>
@@ -142,8 +142,12 @@ void StartProcess(
         cmd += QuoteWindowsArgument(a);
     }
 
+    // Pass NULL as lpApplicationName so CreateProcess parses the quoted
+    // executable from lpCommandLine and searches PATH for it. A partial path
+    // in lpApplicationName is resolved against the current directory only,
+    // which makes bare commands such as "py" fail with ERROR_FILE_NOT_FOUND.
     BOOL ok = CreateProcessA(
-        filepath.c_str(),
+        NULL,
         cmd.data(),
         NULL,
         NULL,
@@ -159,6 +163,8 @@ void StartProcess(
 
     if (!ok)
     {
+        std::cout << "Error: Failed to start process: " << filepath
+                  << " (Win32 error " << GetLastError() << ")" << std::endl;
         CloseHandle(hRead);
         return;
     }
@@ -808,7 +814,6 @@ std::string getrun(const std::string language, NetworkSession& session) {
     }
     return json[language]["run"].get<std::string>();
 }
-// TODO: 3rd language variable sync service
 // Use a defined code, compile it if necessary, and run it
 void usedefine(const std::string &content, NetworkSession& session, bool wait=true) {
     if(definedline.find(content) == definedline.end()){
@@ -835,20 +840,20 @@ void usedefine(const std::string &content, NetworkSession& session, bool wait=tr
     while(pos != std::string::npos)command.replace(pos, 1, filename),pos = command.find('$');
     pos = command.find('^');
     std::string outputfilepath = filename.substr(0, filename.find_last_of('.'));
-    compiledcode[codename] = true; // Mark the code as compiled
     while(pos != std::string::npos) command.replace(pos, 1, outputfilepath),pos = command.find('^');
     pos = command.find('*');
     static int num=0;
     std::string sessiondata(reinterpret_cast<const char*>(&session),sizeof(session));
     static std::string RunProof=GXPass::c12c2<int,std::string>(time(0));
-    RunProof = GXPass::number2ABC(GXPass::compile(GXPass::compile(RunProof)+"_"+GXPass::c12c2<int,std::string>(num++)+"_"+GXPass::compile(sessiondata)));
+    if((definedvar.find("NoReg") != definedvar.end())&&(definedvar["NoReg"].getvalue(session) != "true")||definedvar.find("NoReg")==definedvar.end()) RunProof = GXPass::number2ABC(GXPass::compile(GXPass::compile(RunProof)+"_"+GXPass::c12c2<int,std::string>(num++)+"_"+GXPass::compile(sessiondata)));
+    else RunProof = "";
     while(pos != std::string::npos) command.replace(pos, 1, RunProof),pos = command.find('*');
     std::string regcommand = "reg subprocess ";
     regcommand += RunProof;
     std::string echo;
-    if((definedvar.find("NoReg") != definedvar.end())&&(definedvar["NoReg"].getvalue(session) != "true")){
+    if((definedvar.find("NoReg") != definedvar.end())&&(definedvar["NoReg"].getvalue(session) != "true")||definedvar.find("NoReg")==definedvar.end()){
         echo = send_message(session, regcommand);
-    }else echo = send_message(session, regcommand);
+    }
     if(prefix(echo, 7) == "[ERROR]"){
         std::cout << echo << std::endl;
         return;
@@ -869,6 +874,7 @@ void usedefine(const std::string &content, NetworkSession& session, bool wait=tr
             else std::cout<<"unknown reason"<<std::endl;
         }
     }
+    compiledcode[codename] = true; // Mark the code as compiled
 }
 // Print the content to the console, handling variables and newlines
 // This function replaces variables with their values and prints the content to the console
@@ -918,6 +924,7 @@ void addressline(const std::string &lineContent,int *lineid, NetworkSession& ses
                 content += line[i];
             }
             if(!content.empty()) args.push_back(content),content="";
+            if(args.size() + 1 < info.functioncontent.size()) return;
             for(int i=1;i<info.functioncontent.size();i++){
                 std::string content = info.functioncontent[i];
                 content+=args[i-1];
@@ -1131,16 +1138,23 @@ std::vector<std::string> readCly(std::string path){
     std::string line;
     while(getline(stream, line)){
         if(prefix(line, sizeof("import lib")) == "import lib "){
-            std::string importpath = line.substr(sizeof("import lib"));
+            std::string importpath = line.substr(sizeof("import lib ")-1);
             // std::co<< "Importing library: " << importpath << std::endl;
             bool isabs = false;
-            for(char c:importpath) if(c == ':'){ isabs = true; break; }
+            std::string temp = "";
+            for(auto c:importpath) if(c!='\r'&&c!='\n') temp+=c;
+            importpath = temp;
+            for(char c:importpath) if(c == ':'){isabs=true;break;}
+            if(importpath[0] == '/') isabs=true;
+            if(importpath.find("../") != std::string::npos || importpath.find("./") != std::string::npos) isabs=true;
+            if(importpath.find("..\\") != std::string::npos || importpath.find(".\\") != std::string::npos) isabs=true;
+            std::string libpath=importpath;
             if(!isabs){
-                importpath = COLYPATH;
-                importpath += "/lib/";
-                importpath += importpath;
+                libpath = COLYPATH;
+                libpath += "lib/";
+                libpath += importpath;
             }
-            std::vector<std::string> importinfo=readCly(importpath);
+            std::vector<std::string> importinfo=readCly(libpath);
             for(std::string importline : importinfo){
                 lines.push_back(importline);
             }

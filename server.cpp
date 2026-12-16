@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include <cstring>
+#include <cstdint>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -252,21 +253,51 @@ void close_session(shared_ptr<ServerSession> client){
     cout << "Parent process(" << related_process_id << ") disconnected, all resources cleaned up\n";
 }
 
+void write_framed_message(tcp::socket& socket, const string& msg, error_code& ec){
+    uint32_t length = static_cast<uint32_t>(msg.size());
+    unsigned char header[4] = {
+        static_cast<unsigned char>((length >> 24) & 0xFF),
+        static_cast<unsigned char>((length >> 16) & 0xFF),
+        static_cast<unsigned char>((length >> 8) & 0xFF),
+        static_cast<unsigned char>(length & 0xFF)
+    };
+    asio::write(socket, asio::buffer(header, sizeof(header)), ec);
+    if(ec) return;
+    asio::write(socket, asio::buffer(msg), ec);
+}
+
+string read_framed_message(tcp::socket& socket, error_code& ec){
+    unsigned char header[4];
+    asio::read(socket, asio::buffer(header, sizeof(header)), ec);
+    if(ec) return "";
+
+    uint32_t length =
+        (static_cast<uint32_t>(header[0]) << 24) |
+        (static_cast<uint32_t>(header[1]) << 16) |
+        (static_cast<uint32_t>(header[2]) << 8) |
+        static_cast<uint32_t>(header[3]);
+
+    string msg(length, '\0');
+    if(length > 0){
+        asio::read(socket, asio::buffer(msg.data(), length), ec);
+        if(ec) return "";
+    }
+    return msg;
+}
+
 void handle_client(tcp::socket sock){
-    char buf[4096];
     auto client = make_shared<ServerSession>(move(sock));
 
     while(true){
         error_code ec;
-        size_t n = client->socket.read_some(asio::buffer(buf), ec);
+        string msg = read_framed_message(client->socket, ec);
         if(ec) break;
 
-        string msg(buf, n);
         cout << "Received message: " << msg << endl;
 
         string response = CommandExecutor(msg, client);
 
-        asio::write(client->socket, asio::buffer(response), ec);
+        write_framed_message(client->socket, response, ec);
         if(ec) break;
     }
 

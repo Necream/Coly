@@ -12,30 +12,48 @@
 #include <unistd.h>
 #endif
 #include "Coly.hpp"
-using namespace std;
 #ifdef _WIN32
 // Main function to run the Coly interpreter
 // It takes command line arguments to specify the Coly file to run
 int main(int argc, char *argv[]){
-    string host = "127.0.0.1";
-    string port = "12345";
+    std::string host = "127.0.0.1";
+    std::string port = "12345";
     NetworkSession session;
     if (!connect_to_server(session, host, port)) {
-        cout << "Failed to connect to server" << endl;
+        std::cout << "Failed to connect to server" << std::endl;
         return 1;
     }
     if(argc == 3){
-        string command = "login subprocess ";
+        std::string command = "login subprocess ";
         command += argv[2];
-        string echo = send_message(session, command);
+        std::string echo = send_message(session, command);
+        if(echo.substr(0, 7) == "[ERROR]") {
+            std::cout << echo << std::endl;
+            close_connection(session);
+            return 1;
+        }
         useCly(readCly(argv[1]),session);
         close_connection(session);
         return 0;
     }
-    string command="reg process ";
-    command+=GXPass::number2ABC(GXPass::compile(GXPass::c12c2<int,string>(time(0))));
-    string echo = send_message(session, command);
-    // cout<<echo<<endl;
+    if(1){
+        int retrynum=0;
+        std::string echo="";
+        std::string proof=GXPass::c12c2<int,std::string>(time(0));
+        do{
+            std::string command="reg process ";
+            command+=GXPass::number2ABC(GXPass::compile(proof));
+            proof=GXPass::number2ABC(GXPass::compile(proof));
+            echo = send_message(session, command);
+            if(echo.substr(0, 7) == "[ERROR]") retrynum++;
+        }while(retrynum<5&&echo.substr(0, 7) != "[ERROR]");
+        if(retrynum==5){
+            std::cout << echo << std::endl;
+            close_connection(session);
+            return 1;
+        }
+    }
+    // std::cout<<echo<<std::endl;
     if(argc==1){
         useCly(readCly("C:\\Coly\\InteractiveColy.cly"),session);
     }
@@ -56,17 +74,36 @@ int main(int argc, char *argv[]){
         return 1;
     }
     if(argc == 3){
-        string command = "login subprocess ";
+        std::string command = "login subprocess ";
         command += argv[2];
-        string echo = send_message(session, command);
+        std::string echo = send_message(session, command);
+        if(echo.substr(0, 7) == "[ERROR]") {
+            std::cout << echo << std::endl;
+            close_connection(session);
+            return 1;
+        }
         useCly(readCly(argv[1]),session);
         close_connection(session);
         return 0;
     }
-    string command="reg process ";
-    command+=GXPass::number2ABC(GXPass::compile(GXPass::c12c2<int,string>(time(0))));
-    string echo = send_message(session, command);
-    // cout<<echo<<endl;
+    if(1){
+        int retrynum=0;
+        std::string echo="";
+        std::string proof=GXPass::c12c2<int,std::string>(time(0));
+        do{
+            std::string command="reg process ";
+            command+=GXPass::number2ABC(GXPass::compile(proof));
+            proof=GXPass::number2ABC(GXPass::compile(proof));
+            echo = send_message(session, command);
+            if(echo.substr(0, 7) == "[ERROR]") retrynum++;
+        }while(retrynum<5&&echo.substr(0, 7) != "[ERROR]");
+        if(retrynum==5){
+            std::cout << echo << std::endl;
+            close_connection(session);
+            return 1;
+        }
+    }
+    // std::cout<<echo<<std::endl;
     if(argc==1){
         useCly(readCly("/usr/local/share/Coly/InteractiveColy.cly"),session);
     }
